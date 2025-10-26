@@ -1,0 +1,91 @@
+#with verification
+
+
+
+import requests
+from bs4 import BeautifulSoup
+import pandas as pd
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+# Function to scrape a single page of job listings
+def scrape_page(page_number, job_title_input):
+    url = f"https://jobs.bdjobs.com/jobsearch.asp?page={page_number}"
+    try:
+        response = requests.get(url, timeout=10)  # Shortened timeout for speed
+        response.raise_for_status()  # Will raise an HTTPError if the response code is not 200
+    except requests.exceptions.Timeout:
+        print(f"Request timed out for page {page_number}. Retrying...")
+        return [], False
+    except requests.exceptions.RequestException as e:
+        print(f"An error occurred: {e}")
+        return [], False
+
+    soup = BeautifulSoup(response.text, 'html.parser')
+
+    job_elements = soup.find_all('a', onclick=True)
+
+    job_data = []
+    for job in job_elements:
+        job_title = job.text.strip()
+        job_url = job['href']
+
+        # Add job to the list only if it matches the keyword
+        if job_title_input in job_title.lower():
+            job_data.append({
+                'Job Title': job_title,
+                'URL': f"https://jobs.bdjobs.com{job_url}"
+            })
+
+    # If no job data is found, return False to stop scraping
+    if not job_data:
+        return job_data, False  # No results on this page
+
+    return job_data, True  # Continue scraping if jobs are found
+
+# Ask user for a job title keyword
+job_title_input = input("Enter job title keyword: ").lower()
+
+# Store filtered job titles and URLs in a list
+all_jobs = []
+
+# Maximum number of pages to scrape (you can adjust based on your needs)
+max_pages = 100
+
+# Create a ThreadPoolExecutor to scrape multiple pages in parallel
+with ThreadPoolExecutor(max_workers=10) as executor:  # You can increase max_workers for faster results
+    future_to_page = {executor.submit(scrape_page, page_number, job_title_input): page_number for page_number in range(1, max_pages + 1)}
+
+    # Collect results as they come in
+    for future in future_to_page:
+        page_number = future_to_page[future]
+        job_data, should_continue = future.result()
+
+        if job_data:  # If job data is found, add it to the list
+            all_jobs.extend(job_data)
+
+        if not should_continue:  # If no jobs found, stop scraping more pages
+            print(f"Stopping at page {page_number}, no more jobs found.")
+            break
+
+# If jobs were found, save them to an Excel file
+if all_jobs:
+    df = pd.DataFrame(all_jobs)
+
+    # Save the DataFrame to an Excel file
+    output_file = f"filtered_job_listings_{job_title_input}.xlsx"
+    df.to_excel(output_file, index=False)
+
+    # Verification: Compare the number of jobs scraped with the expected total
+    expected_jobs = 0
+    for page_number in range(1, max_pages + 1):
+        job_data, should_continue = scrape_page(page_number, job_title_input)
+        expected_jobs += len(job_data)
+        if not should_continue:
+            break
+
+    print(f"\nVerification: Expected jobs based on scraping logic: {expected_jobs}")
+    print(f"Actual jobs scraped and saved to Excel: {len(all_jobs)}")
+    print(f"\nFiltered job listings saved to '{output_file}'!")
+else:
+    print(f"No job listings found for '{job_title_input}'.")
